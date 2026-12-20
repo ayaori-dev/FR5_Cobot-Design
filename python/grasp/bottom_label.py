@@ -191,12 +191,12 @@ def inside_face(hit, mask, depth, rays, origin, face):
     return np.mean((depth[pixels] > 0) & (error < .012)) >= .65
 
 
-# N0 denotes no valid detections after bottom inspection, never a sticker template.
+# N0 is the normal class assigned without a confirmed sticker.
 UNLABELED = 'N0'
 
 
 def inspect(motion, camera, model, config, face, guard, *, allow_unlabeled=True):
-    from scan_labels import sample
+    from scan_labels import sample, winning_label
     shape = tuple(config['camera']['shape'])
     mask = np.zeros(shape, np.uint8)
     footprint = projected(face, config['camera'])
@@ -234,12 +234,10 @@ def inspect(motion, camera, model, config, face, guard, *, allow_unlabeled=True)
                 votes.setdefault(hit.label_id, []).append(sample(image, hit, 'worktable'))
     guard()
     result = dict(frames=frames, hits=[], code='unknown')
-    if len(votes) > 1:
-        result['code'] = 'conflict'
-    elif votes:
-        code, hits = next(iter(votes.items()))
-        if len(hits) >= 2:
-            result['code'] = code
+    if votes:
+        counts = {code: len(hits) for code, hits in votes.items()}
+        result['code'] = winning_label(counts, minimum=2)
+        print(f"바닥면 라벨 득표 {counts} → {result['code']}", flush=True)
     elif allow_unlabeled and frames > 0:
         result.update(code=UNLABELED, bare_frames=bare_frames)
         print(f'바닥면 검사 {frames}장 | 깊이 확인 {bare_frames}장 | 유효 라벨 미검출 → 일반 N0', flush=True)
@@ -256,6 +254,14 @@ def inspect(motion, camera, model, config, face, guard, *, allow_unlabeled=True)
     return result
 
 
+def sorting_result(expected, result):
+    """Preserve actual detections and conflicts, default a final unknown to normal."""
+    if expected != 'unknown' or result['code'] != 'unknown':
+        return result
+    print('바닥 검사 후 라벨 미확인 → 일반 N0', flush=True)
+    return dict(result, code=UNLABELED, assumed_normal=True)
+
+
 def record(folder, number, result, *, expected='unknown'):
     path = folder/'labels.json'
     data = json.loads(path.read_text())
@@ -268,7 +274,9 @@ def record(folder, number, result, *, expected='unknown'):
         row['bottom_diagnostic'] = result['diagnostic']
     else:
         row.pop('bottom_diagnostic', None)
-    if row['code'] == UNLABELED:
+    if result.get('assumed_normal'):
+        row['assumed_normal'] = True
+    elif row['code'] == UNLABELED:
         row['bare_frames'] = result['bare_frames']
     tmp = path.with_suffix('.tmp')
     tmp.write_text(json.dumps(data, ensure_ascii=False, indent=2))

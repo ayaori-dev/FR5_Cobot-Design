@@ -283,7 +283,9 @@ def review_copy(folder, output):
         render(Path(temp), output)
 
 
-def check_initial_supply(count, control):
+def check_supply(count, control, *, resupply):
+    if resupply and count not in (1, 2, 3):
+        raise ValueError('잘못된 공급 수량')
     import scanning as sc
     from segmentation import segment
     sc.rclpy.init(args=[])
@@ -291,6 +293,7 @@ def check_initial_supply(count, control):
     try:
         camera = sc.Camera(node,depth_only=True,queue_size=sc.DEPTH_FRAMES)
         seen = 0
+        previous = None
         after = node.get_clock().now().nanoseconds
         start = time.monotonic()
         frames = []
@@ -310,8 +313,17 @@ def check_initial_supply(count, control):
                     raise ValueError('작업대 영역 설정 확인 필요')
                 _, objects = segment(camera,sc.median_depth(frames),config)
                 frames.clear()
-                print(f'작업대 공급 확인 {len(objects)}/{count}',flush=True)
-                if len(objects) != count:
+                detected = len(objects)
+                if not resupply:
+                    print(f'작업대 공급 확인 {detected}/{count}',flush=True)
+                elif detected != previous:
+                    state = '공급 대기' if detected != count else '수량 확인 중'
+                    print(f'작업대 {state} · {detected}/{count}개', flush=True)
+                    previous = detected
+                if detected != count:
+                    if resupply:
+                        seen = 0
+                        continue
                     raise ValueError(f'최초 공급 {len(objects)}/{count}개 · 수량과 작업자 이탈 확인 후 START를 다시 누르세요.')
                 seen += 1
                 if seen == 2:
@@ -331,8 +343,8 @@ def main(action, output, source):
     Thread(target=control.listen, daemon=True).start()
     if action in ('jaw_open', 'jaw_close'):
         return control_jaw(control, 100 if action == 'jaw_open' else 0)
-    if action == 'initial_supply':
-        return check_initial_supply(int(source), control)
+    if action in ('initial_supply', 'resupply'):
+        return check_supply(int(source), control, resupply=action == 'resupply')
     if action == 'simulate':
         from packing_sim import Simulation
         sim = Simulation(int(source))

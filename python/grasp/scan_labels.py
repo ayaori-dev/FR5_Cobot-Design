@@ -1,5 +1,6 @@
 """Sticker detections for live RGB and the registered, stationary scan views."""
 import base64
+from collections import Counter
 from dataclasses import replace
 import json
 from pathlib import Path
@@ -16,7 +17,6 @@ SINGLE_VIEW_MIN = .82
 
 
 def wrist_hits(model, bgr):
-    # A wrist view can decide the destination from just one frame.
     return [h for h in model.detect(bgr, wrist=True) if h.similarity >= SINGLE_VIEW_MIN]
 
 
@@ -100,9 +100,25 @@ def sample(bgr, hit, name):
                 jpeg=base64.b64encode(image).decode('ascii'))
 
 
+def winning_label(counts, minimum=1):
+    if not counts:
+        return 'unknown'
+    most = max(counts.values())
+    winners = [code for code, n in counts.items() if n == most]
+    if len(winners) > 1:
+        return 'conflict'
+    return winners[0] if most >= minimum else 'unknown'
+
+
+def frame_counts(hits):
+    counts = Counter()
+    for hit in hits:
+        counts[hit['code']] += hit.get('detected_frames', 1)
+    return counts
+
+
 def verdict(hits):
-    codes = {hit['code'] for hit in hits}
-    return next(iter(codes)) if len(codes) == 1 else ('conflict' if codes else 'unknown')
+    return winning_label(frame_counts(hits))
 
 
 def inspect_labels(frames, clouds, model, colors=()):
@@ -116,10 +132,17 @@ def inspect_labels(frames, clouds, model, colors=()):
             ids[obj.pixels] = index+1
         bgr = cv2.cvtColor(rgb, cv2.COLOR_RGB2BGR)
         if name != 'worktable':
+            # Each object and sticker code gets at most one vote per image.
+            best = {}
             for hit in wrist_hits(model, bgr):
                 number = owner(hit, ids)
-                if number is not None:
-                    rows[number-1]['hits'].append(sample(bgr, hit, name))
+                if number is None:
+                    continue
+                key = number, hit.label_id
+                if key not in best or hit.similarity > best[key].similarity:
+                    best[key] = hit
+            for (number, _), hit in best.items():
+                rows[number-1]['hits'].append(sample(bgr, hit, name))
             continue
 
         # Count independent frames, never duplicate detections on a single frame.
@@ -149,7 +172,7 @@ def inspect_labels(frames, clouds, model, colors=()):
             print(f'물체 {number} | 작업대 {code} 검출 {count}/{len(images)}장')
     for row in rows:
         row['code'] = verdict(row['hits'])
-        print(f"물체 {row['id']} | 라벨 {row['code']} | 검출 {len(row['hits'])}회")
+        print(f"물체 {row['id']} | 라벨 {row['code']} | 사진별 득표 {dict(frame_counts(row['hits']))}")
     return rows
 
 
@@ -169,8 +192,9 @@ def save_labels(folder, frames, clouds):
                     if (row['code'] == 'unknown' and 'bottom_frames' in saved
                             and row['id'] == saved['id']
                             and np.linalg.norm(np.asarray(row['anchor'])-saved['anchor']) < .005):
-                        if 'bare_frames' in saved:
-                            row['bare_frames'] = saved['bare_frames']
+                        for key in ('bare_frames', 'assumed_normal', 'bottom_diagnostic'):
+                            if key in saved:
+                                row[key] = saved[key]
                         for key in ('code', 'hits', 'bottom_frames'):
                             row[key] = saved[key]
             except (ValueError, KeyError, TypeError):

@@ -27,25 +27,29 @@ class SortTest(unittest.TestCase):
             return trajectory(), np.zeros(6)
 
         for inspection in (False, True):
-            for blocked in (False, True, "link", "fallback"):
+            for blocked in (False, True, "link", "fallback", "partial"):
                 with self.subTest(inspection=inspection, blocked=blocked):
                     legs = [('source',s.shifted(grasp,z),jaw,trajectory())
                             for z,jaw in ((.1,0.),(0.,0.),(.05,.4))]
                     extra = [('inspect',s.shifted(grasp,.2),.4,trajectory())]*4 if inspection else []
                     prefix = 6 if inspection else 3
                     display = SimpleNamespace(trajectory=list(range(10)))
+                    def retry_plan(*args, **kwargs):
+                        if blocked == "partial" and not kwargs.get("fine"):
+                            raise s.PartialPathError("직선 경로 실패 0.961")
+                        return plan(*args, **kwargs)
                     def verify(leg, *args):
                         if blocked == 'fallback' and leg[0] == '다음 물체 상공 직행':
                             raise ValueError('간섭')
                         if blocked is True and leg[0] == '적재함 상공 직행':
                             raise ValueError('이송 중 물체 높이 부족')
                     with patch.object(s,'endpoint',return_value=np.zeros(6)), patch.object(
-                            s,'plan_leg',side_effect=plan), patch.object(s,'pose_check'), patch.object(
+                            s,'plan_leg',side_effect=retry_plan), patch.object(s,'pose_check'), patch.object(
                             s,'flange'), patch.object(s,'verify_transfer',side_effect=verify) as checked, patch.object(
                             s,'check_closure') as closure, patch.object(s,'animate_jaw') as animate:
                         route = s.build_route(Mock(),s.BOX,scene,np.zeros(3),payload,empty,
                                               np.zeros(6),grasp,display,legs,extra,move,
-                                              next_pick=(np.zeros(6),grasp) if isinstance(blocked,str) else None)
+                                              next_pick=(np.zeros(6),grasp) if blocked in ('link','fallback') else None)
                     closure.assert_called_once()
                     animate.assert_called_once()
                     self.assertEqual(sum(call.args[1] == 3 for call in checked.call_args_list), 1)
@@ -161,6 +165,19 @@ class SortTest(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, '라벨 근거 부족'):
                 s.labels(path.parent, order)
 
+    def test_execution_checks_winning_code_against_saved_votes(self):
+        with tempfile.TemporaryDirectory() as root:
+            path = Path(root)/'labels.json'
+            hits = [dict(view='worktable',code='H1',detected_frames=3,similarity=.86),
+                    dict(view='left',code='F4',similarity=.99)]
+            for code in ('H1','F4'):
+                path.write_text(json.dumps(dict(objects=[dict(id=1,code=code,hits=hits)])))
+                if code == 'H1':
+                    self.assertEqual(s.labels(path.parent,[1]),([1],{1:'H1'}))
+                else:
+                    with self.assertRaisesRegex(ValueError,'라벨 근거 부족'):
+                        s.labels(path.parent,[1])
+
     def test_inspection_and_continue(self):
         obj = s.Sorter.__new__(s.Sorter)
         obj.codes = {1:'unknown', 2:'conflict', 3:'unknown', 4:'H1', 5:'F4', 6:'N3'}
@@ -174,16 +191,16 @@ class SortTest(unittest.TestCase):
         with patch.object(s, 'observe', return_value=empty), \
                 patch.object(s, 'survey', return_value=s.Area({}, empty)), \
                 patch.object(s, 'plan_transfer', side_effect=plan), patch.object(s, 'deliver') as deliver:
-            for i, result in enumerate(('unknown', 'conflict', 'F2', None, None, None), 1):
+            for i, result in enumerate(('conflict', None, 'F2', None, None, None), 1):
                 dispatch = obj.prepare(i, None, None, None, None, empty, 'original', [], [1] if result else [])
-                self.assertEqual(dispatch(dict(code=result) if result else None, 63), i > 2)
-            self.assertEqual([c.args[0].name for c in deliver.call_args_list], [s.BUFFER, s.BOX, s.BUFFER, s.BOX])
-            self.assertEqual([len(v) for v in obj.reserved.values()], [2, 2])
-            self.assertEqual(obj.confirm.call_count, 12)
+                self.assertEqual(dispatch(dict(code=result) if result else None, 63), i > 1)
+            self.assertEqual([c.args[0].name for c in deliver.call_args_list], [s.BUFFER, s.BUFFER, s.BOX, s.BUFFER, s.BOX])
+            self.assertEqual([len(v) for v in obj.reserved.values()], [3, 2])
+            self.assertEqual(obj.confirm.call_count, 10)
             obj.confirm.return_value = ''
             with self.assertRaisesRegex(ValueError, '취소'):
                 obj.prepare(4, None, None, None, None, empty, None, [], [])
-            self.assertEqual(deliver.call_count, 4)
+            self.assertEqual(deliver.call_count, 5)
 
     def test_occupied_area_and_height(self):
         area = s.Area(dict(plane=[0, 0, .05], vertices_m=[
@@ -351,6 +368,11 @@ class BufferVisitTest(unittest.TestCase):
             job.prepare(sorter,1,None,None,None,empty,empty,None,[None,('leg',None)],
                         [1] if code=='unknown' else [],60)
             return survey.call_count,job.plan.call_args_list
+
+    def test_visible_conflicting_labels_do_not_trigger_bottom_inspection(self):
+        _, plans = self.prepare('conflict', initial=True)
+        self.assertEqual([p.args[2] for p in plans], [s.BUFFER])
+        self.assertEqual(plans[0].args[0]['code'], 'conflict')
 
     def test_initial_empty_buffer(self):
         for code in ('F1','unknown','N1','H3'):

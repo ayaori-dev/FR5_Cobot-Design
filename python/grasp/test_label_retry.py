@@ -112,7 +112,7 @@ class LabelRetryTest(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'moving'):
             scanning.capture(camera, motion.feedback, 100, q, motion.stop, label_view=True)
 
-    def test_second_frame_fills_unknown_and_preserves_conflict(self):
+    def test_second_frame_fills_unknown_and_plurality_wins(self):
         def frame(*codes):
             return [dict(hits=[dict(code=c, similarity=.9)] if c else []) for c in codes]
         frames = [frame(None, None, 'F2'), frame(None, 'F5', 'F2'), frame(None, None, 'H4')]
@@ -124,7 +124,7 @@ class LabelRetryTest(unittest.TestCase):
             for name in retry.view_names('label_right'):
                 (folder/f'{name}.npz').touch()
             retry.merge_views(folder, self.rows, self.centers, Mock())
-        self.assertEqual([r['code'] for r in self.rows], ['N1', 'F5', 'conflict'])
+        self.assertEqual([r['code'] for r in self.rows], ['N1', 'F5', 'F2'])
 
     def test_both_poses_and_height_guard(self):
         for name, angles in retry.POSES.items():

@@ -30,6 +30,20 @@ class LabelTest(unittest.TestCase):
         self.assertEqual(verdict([dict(code='F3')]*2), 'F3')
         self.assertEqual(verdict([dict(code='N1'), dict(code='H1')]), 'conflict')
 
+    def test_vote_by_frame_not_thumbnail_or_duplicate_detection(self):
+        model = Mock()
+        model.detect.side_effect = [[detection('H1')]*3, [detection('F2')], [detection('F2')]]
+        rgb = np.zeros((64,64,3),np.uint8)
+        obj = SimpleNamespace(pixels=np.s_[30:51,10:31])
+        frames = {name:(None,{0:obj},rgb) for name in ('front','left','right')}
+        row, = inspect_labels(frames,[np.zeros(3)],model)
+        self.assertEqual(row['code'],'F2')
+        self.assertEqual(len(row['hits']),3)
+        row['hits'].append(dict(code='N2',detected_frames=3))
+        self.assertEqual(verdict(row['hits']),'N2')
+        row['hits'].append(dict(code='F2'))
+        self.assertEqual(verdict(row['hits']),'conflict')
+
     def test_ambiguous_segment_or_background(self):
         hit = detection('N1')
         ids = np.zeros((64, 64), np.int32)

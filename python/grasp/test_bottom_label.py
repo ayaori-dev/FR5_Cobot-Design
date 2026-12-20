@@ -98,6 +98,32 @@ class BottomTest(TestCase):
         self.assertEqual(self.inspect([[self.hit, self.hit]] + [[]]*7)['code'], 'unknown')
         other = SimpleNamespace(label_id='N3', similarity=.9, quad=self.hit.quad)
         self.assertEqual(self.inspect([[self.hit], [other]]*4)['code'], 'conflict')
+        vote = self.inspect([[self.hit]]*5 + [[other,other]]*3)
+        self.assertEqual(vote['code'], 'F2')
+        self.assertEqual([h['detected_frames'] for h in vote['hits']], [5,3])
+
+    def test_sorting_unknown_defaults_to_normal_after_bottom_inspection(self):
+        import sort_transfer as sort
+        from packing import priority
+        for frames in (0, 8):
+            raw = dict(code='unknown', hits=[], frames=frames)
+            result = bottom.sorting_result('unknown', raw)
+            self.assertEqual(raw['code'], 'unknown')
+            self.assertEqual(result['code'], 'N0')
+            self.assertIs(bottom.sorting_result('conflict', raw), raw)
+            with TemporaryDirectory() as tmp:
+                path = Path(tmp)/'labels.json'
+                path.write_text(json.dumps(dict(objects=[dict(id=1,code='unknown',hits=[])])))
+                bottom.record(path.parent, 1, result)
+                self.assertEqual(sort.labels(path.parent,[1]), ([1],{1:'N0'}))
+                self.assertFalse(bottom.pending(path.parent,[1]))
+                self.assertTrue(json.loads(path.read_text())['objects'][0]['assumed_normal'])
+        for code in ('N1','N2','N3','N4','N5','H3','F2','conflict'):
+            raw = dict(code=code)
+            self.assertIs(bottom.sorting_result('unknown',raw),raw)
+            if code.startswith('N'):
+                self.assertEqual(priority(raw),priority(result))
+                self.assertEqual(sort.destination(code),sort.BOX)
 
     def test_stop(self):
         self.motion.stop.is_set.return_value = True

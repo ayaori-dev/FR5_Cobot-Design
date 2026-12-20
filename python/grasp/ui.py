@@ -522,11 +522,11 @@ class Console(QMainWindow):
         import math
         remaining = max(0,math.ceil(self.resume_at-time.monotonic()))
         if remaining:
-            self.status.setText(f'{self.required}개 물체 공급 대기 중   ·   {remaining}초 후 자동 스캔')
+            self.status.setText(f'{self.required}개 물체 공급 대기 중   ·   {remaining}초 후 수량 확인')
             return
         self.supply_timer.stop()
         if self.project:
-            self.start('scan', str(self.required))
+            self.start('resupply', str(self.required))
 
     def advance(self, task, ok):
         if not self.project:
@@ -534,8 +534,8 @@ class Console(QMainWindow):
         if not ok:
             self.project = False
             return
-        if task == 'initial_supply':
-            if time.monotonic() >= self.initial_deadline:
+        if task in ('initial_supply', 'resupply'):
+            if task == 'initial_supply' and time.monotonic() >= self.initial_deadline:
                 self.project = False
                 self.report('최초 공급 확인 지연 · 작업자 이탈 확인 후 START를 다시 누르세요.')
                 return
@@ -642,7 +642,7 @@ class Console(QMainWindow):
         else:
             self.tabs.setCurrentIndex(2 if task=='simulate' else 0)
         self.controls()
-        name = {'simulate':'모의 적재','initial_supply':'최초 공급 확인'}.get(task,'최근 결과')
+        name = {'simulate':'모의 적재','initial_supply':'최초 공급 확인','resupply':'재공급 수량 확인'}.get(task,'최근 결과')
         self.report(ACTION_NAMES.get(task, name)+' 준비 중')
         self.proc = QProcess(self)
         self.proc.setProcessChannelMode(QProcess.MergedChannels)

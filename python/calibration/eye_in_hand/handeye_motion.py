@@ -63,6 +63,10 @@ def plan_request(start, target, scaling=.05):
     return req
 
 
+class JointStatePending(ValueError):
+    """The first complete ROS joint state has not arrived yet."""
+
+
 class Replay:
     def __init__(self, node, feedback):
         self.stop = Event()
@@ -87,8 +91,8 @@ class Replay:
         latest = self.last_state
         if latest is None:
             if self.node.count_publishers('/joint_states') == 0:
-                raise ValueError("No /joint_states publisher: check FR5 MoveIt driver and ROS_DOMAIN_ID")
-            raise ValueError("Waiting for /joint_states containing j1 through j6")
+                raise JointStatePending("No /joint_states publisher: check FR5 MoveIt driver and ROS_DOMAIN_ID")
+            raise JointStatePending("Waiting for /joint_states containing j1 through j6")
         age = self.node.get_clock().now().nanoseconds * 1e-9 - latest[0]
         if abs(age) > .5:
             raise ValueError(f"Stale /joint_states: timestamp difference {age:.3f} s (limit 0.5 s)")

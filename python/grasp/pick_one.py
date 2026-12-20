@@ -331,7 +331,7 @@ HANDLING_PROFILE = (.10, .12, .100)
 TRANSIT_PROFILE = (TRAVEL_SCALING, TRAVEL_ACCELERATION, .150)
 
 
-def plan_leg(motion, cart, fk, joints, target, angle, distance, *, transit=False, bottom=False, via=None):
+def plan_leg(motion, cart, fk, joints, target, angle, distance, *, transit=False, bottom=False, via=None, fine=False):
     require(not (transit and bottom), '상공 이동과 바닥면 검사 속도 중복 지정')
     profile = TRANSIT_PROFILE if transit else HANDLING_PROFILE
     scaling, acceleration, linear_limit = BOTTOM_PROFILE if bottom else profile
@@ -344,7 +344,7 @@ def plan_leg(motion, cart, fk, joints, target, angle, distance, *, transit=False
         q.x, q.y, q.z, q.w = Rotation.from_matrix(pose[:3, :3]).as_quat().tolist()
         waypoints.append(waypoint)
     req = GetCartesianPath.Request(group_name='fairino5_v6_group', link_name='wrist3_link',
-                                   waypoints=waypoints, max_step=.003, avoid_collisions=True,
+                                   waypoints=waypoints, max_step=.0015 if fine else .003, avoid_collisions=True,
                                    jump_threshold=3., max_velocity_scaling_factor=scaling,
                                    max_acceleration_scaling_factor=acceleration)
     req.header.frame_id = 'base_link'

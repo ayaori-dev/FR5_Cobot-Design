@@ -19,7 +19,7 @@ def view_names(name):
 
 def merge_views(folder, rows, centers, model):
     from reconstruction import match, read_view
-    from scan_labels import inspect_labels, verdict
+    from scan_labels import frame_counts, inspect_labels, verdict
     for name in POSES:
         for view in view_names(name):
             if not (folder/f'{view}.npz').is_file():
@@ -35,7 +35,7 @@ def merge_views(folder, rows, centers, model):
                 row['hits'].extend(evidence['hits'])
                 row['hits'].sort(key=lambda h: h['similarity'], reverse=True)
                 row['code'] = verdict(row['hits'])
-                print(f"물체 {row['id']} | {SIDES[name]} 라벨 검사 결과 {row['code']}", flush=True)
+                print(f"물체 {row['id']} | {SIDES[name]} 라벨 검사 결과 {row['code']} | 누적 득표 {dict(frame_counts(row['hits']))}", flush=True)
 
 
 def checked_path(trajectory, start, goal, scene, stop=None):

@@ -56,10 +56,10 @@ class RouteSearch:
                   f'구간 계산 {delta["calls"]}회, 실패 {delta["errors"]}회 | '
                   f'성공 재사용 {delta["hits"]}회, 실패 중복 생략 {delta["skips"]}회', flush=True)
 
-    def leg(self, fn, planner, joints, goal, angle, distance, *, transit):
+    def leg(self, fn, planner, joints, goal, angle, distance, *, transit, fine=False):
         if self.stop is not None and self.stop.is_set():
             raise ValueError('중단 요청')
-        key = (id(planner), tuple(joints), tuple(goal.flat), angle, distance, transit)
+        key = (id(planner), tuple(joints), tuple(goal.flat), angle, distance, transit, fine)
         if key in self.cache:
             value = self.cache[key]
             if isinstance(value, str):
@@ -69,7 +69,7 @@ class RouteSearch:
             return deepcopy(value)
         self.stats['calls'] += 1
         try:
-            result = fn(planner, planner.cart, planner.fk, joints, goal, angle, distance, transit=transit)
+            result = fn(planner, planner.cart, planner.fk, joints, goal, angle, distance, transit=transit, fine=fine)
         except ValueError as exc:
             self.stats['errors'] += 1
             if isinstance(exc, PartialPathError):

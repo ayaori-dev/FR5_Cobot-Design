@@ -340,7 +340,6 @@ def run_tilt(folder, number, *, execute, live_check=False, confirm=None, stop=No
         order, codes = labels(folder, order)
         if project is not None:
             order = project.order(order, codes)
-        inspect_ids.update(i for i in order if codes[i] == 'conflict')
         print('분류 순서', order, flush=True)
     inspections = {}
     def scene_for(i):
@@ -500,6 +499,8 @@ def run_tilt(folder, number, *, execute, live_check=False, confirm=None, stop=No
                 except cv2.error as exc:
                     print(f'바닥면 영상 처리 실패 | {exc}', flush=True)
                     inspection_result = dict(code='unknown', hits=[], frames=0)
+                if sorting:
+                    inspection_result = bottom.sorting_result(codes[i], inspection_result)
                 return sorting and (project is not None or destination(inspection_result['code']) != ORIGINAL)
 
             dispatch = None

@@ -81,3 +81,23 @@ class LoadingTest(unittest.TestCase):
             self.assertTrue(np.allclose(sites[:8],sites[0]))
             self.assertFalse(np.allclose(sites[8],sites[0]))
             self.assertEqual(len({tuple(c.args[11][0,:2].round(4)) for c in build.call_args_list[:8]}),8)
+
+
+    def test_partial_roof_paths_allow_a_different_floor_site_after_32_attempts(self):
+        from route_planning import PartialPathError
+        sorter = Mock()
+        sorter.motion.stop.is_set.return_value = False
+        legs = [('test', np.eye(4), 0)]*3
+        route = Mock(legs=legs,release=0)
+        roof = dict(self.item,code='N',z=267.,top=327.,center=[20.,0.],zone=BOX)
+        floor = dict(roof,z=0.,top=60.)
+        candidates = [(np.eye(4),dict(roof,yaw=i)) for i in range(33)] + [(np.eye(4),floor)]
+        with tempfile.TemporaryDirectory() as folder, patch('project_run.carried',
+                return_value=(self.item,self.payload,np.eye(4),dict(turn=0))), patch.object(
+                self.job,'candidates',return_value=candidates), patch(
+                'sort_transfer.build_route',side_effect=[PartialPathError('직선 경로 실패 0.961')]*32+[route]) as build:
+            self.job.folder = Path(folder)
+            _, row = self.job.plan(self.item,None,BOX,self.area,self.area.plane,self.payload,
+                                   self.area.obstacles,sorter,None,legs,[])
+            self.assertEqual(row['z'],0.)
+            self.assertEqual(build.call_count,33)

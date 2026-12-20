@@ -10,6 +10,7 @@ from scipy.spatial import ConvexHull, cKDTree
 from scipy.spatial.transform import Rotation
 
 import bottom_label
+from route_planning import PartialPathError
 import loading_collision as collision
 from camera import DEPTH_FRAMES, median_depth
 from pick_one import (held_path, JAW, JOINTS, check_held, grip, gripper_state, opening,
@@ -36,26 +37,30 @@ def destination(code):
 def labels(folder, order):
     rows = json.loads((folder/'labels.json').read_text())['objects']
     require(sorted(r['id'] for r in rows) == sorted(order), '스캔과 라벨 물체 번호 불일치')
-    from scan_labels import SINGLE_VIEW_MIN
+    from scan_labels import SINGLE_VIEW_MIN, verdict
     codes = {}
     for row in rows:
         code = row['code']
         if code == bottom_label.UNLABELED:
-            require(not row.get('hits') and row.get('bottom_frames', 0) > 0, f"물체 {row['id']} 무라벨 검사 근거 부족")
+            require(not row.get('hits') and (row.get('bottom_frames', 0) > 0
+                    or (row.get('assumed_normal') and row.get('bottom_frames') == 0)),
+                    f"물체 {row['id']} 무라벨 검사 근거 부족")
         elif destination(code) != ORIGINAL:
             # Older scans may have accepted a single weak template match.
             hits = row.get('hits', [])
-            if not hits or any(h['code'] != code for h in hits) or not any(
+            if verdict(hits) != code or not any(
                     h['similarity'] >= SINGLE_VIEW_MIN or
                     (h['view'] == 'worktable' and h.get('detected_frames', 1) >= 2)
-                    for h in hits):
+                    for h in hits if h['code'] == code):
                 raise ValueError(f"물체 {row['id']} 라벨 근거 부족 | 다시 스캔하세요.")
         codes[row['id']] = code
     return sorted(order, key=lambda i: destination(codes[i]) != ORIGINAL), codes
 
 
 def options(code):
-    return (BUFFER, BOX) if destination(code) == ORIGINAL else (destination(code),)
+    if code == 'conflict':
+        return (BUFFER,)
+    return (BUFFER, BOX) if code == 'unknown' else (destination(code),)
 
 
 class FloorMeasurementError(ValueError):
@@ -509,7 +514,18 @@ def _plan_route(planner, name, area, plane, payload, others, start, front, displ
         distance = np.linalg.norm(prev[:3,3]-goal[:3,3])
         transit = index in (1, 2) or index >= 5
         key = (index, label, tuple(joints), tuple(goal.flat), angle, distance, transit)
-        tr, joints = search.leg(plan_leg, planner, joints, goal, angle, distance, transit=transit)
+        try:
+            tr, joints = search.leg(plan_leg, planner, joints, goal, angle, distance, transit=transit)
+        except PartialPathError as first_error:
+            if name != BOX:
+                raise
+            # Replan the complete segment from its original joints. Never use a partial result.
+            try:
+                tr, joints = search.leg(plan_leg, planner, joints, goal, angle, distance,
+                                        transit=transit, fine=True)
+            except PartialPathError as retry_error:
+                raise PartialPathError(f'{label} | 3 mm {first_error} | 1.5 mm {retry_error}') from retry_error
+            print(f'{label} | {first_error} | 1.5 mm 간격 재계획 완료', flush=True)
         pose_check(flange(joints), goal)
         leg = (label, goal, angle, tr)
         if key not in verified:
@@ -811,7 +827,7 @@ class Sorter:
 
     def prepare(self, number, planner, send, plane, payload, others, display, legs, extra):
         code = self.codes[number]
-        require(bool(extra) == (destination(code) == ORIGINAL), '라벨 검사 경로와 판정 불일치')
+        require(bool(extra) == (code == 'unknown'), '라벨 검사 경로와 판정 불일치')
         needed = options(code)
         areas = {}
         if BUFFER in needed:
@@ -844,18 +860,18 @@ class Sorter:
             routes[name] = plan_transfer(planner, name, scene, plane, payload, all_points,
                                          self.start, self.front, display, legs, extra, cargo, self.next_pick)
         previews = [(k, r.display) for k, r in routes.items()]
-        if destination(code) == ORIGINAL:
+        if code == 'unknown':
             previews.append((ORIGINAL, display))
         for index, (name, preview) in enumerate(previews, 1):
             self.publish_route(preview)
             prefix = '바닥면 검사 후 ' if extra else ''
-            branch = {BUFFER:'취급주의', BOX:'일반·중량', ORIGINAL:'미확인·불일치'}[name]
+            branch = {BUFFER:'불일치' if code == 'conflict' else '취급주의', BOX:'일반·중량', ORIGINAL:'미확인·불일치'}[name]
             approve(self.confirm, f'물체 {number} ({index}/{len(previews)}) {prefix}{branch} → {name}. '
                     '모든 후보 승인 후 한 경로만 실행합니다. 남은 물체와 목적지 상태를 유지하세요.')
 
         def dispatch(result, held):
             label = code if result is None else result['code']
-            name = destination(label)
+            name = BUFFER if code == 'conflict' else destination(label)
             print(f'물체 {number} | {label} → {name}', flush=True)
             if name == ORIGINAL:
                 self.entry = None

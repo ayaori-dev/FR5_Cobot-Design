@@ -1,6 +1,6 @@
 """Physical batch bookkeeping. A move is counted only after placement."""
 import json
-from route_planning import RouteSearch, diverse, remaining_branches
+from route_planning import PartialPathError, RouteSearch, diverse, remaining_branches
 from pathlib import Path
 from dataclasses import replace
 from loading_collision import Solid, check_camera_path
@@ -250,7 +250,8 @@ def annotated(row, config):
 
 def buffer_label(row, frames, camera, plane):
     """Use only distinct, synchronized wrist views of the registered buffer slot."""
-    from scan_labels import detector, wrist_hits
+    from scan_labels import detector, wrist_hits, winning_label
+    from collections import Counter
     if not frames or row['code']=='conflict':
         return row['code']
     model = detector()
@@ -267,9 +268,7 @@ def buffer_label(row, frames, camera, plane):
             if matched.sum()>=max(12,.8*pixels.sum()):
                 frame_codes.add(hit.label_id)
         votes.extend(frame_codes)
-    if len(set(votes))>1:
-        return 'conflict'
-    return votes[0] if len(votes)>=2 else 'unknown'
+    return winning_label(Counter(votes), minimum=2)
 
 
 class Project:
@@ -429,11 +428,22 @@ class Project:
 
             error = '빈 공간 또는 지지면 부족'
             attempts = 0
+            partial_sites = []
+            extra_sites = []
             for move,goal in self.candidates(item,zone,scene,plane,payload,record):
                 require(not sorter.motion.stop.is_set(),'중단 요청')
-                if attempts>=32:
-                    record(goal, "경로 탐색 32회 한도")
-                    break
+                site = np.array([*goal['center'], goal['z']], dtype=float)
+                if attempts >= 32:
+                    if not partial_sites or attempts >= 48:
+                        record(goal, f"경로 탐색 {attempts}회 한도")
+                        break
+                    # Avoid spending the entire extension rotating at one unreachable roof.
+                    if any(np.linalg.norm(site-old) < 10 for old in partial_sites):
+                        record(goal, "직선 경로 실패 위치 인접 후보 제외")
+                        continue
+                    if sum(np.linalg.norm(site-old) < 10 for old in extra_sites) >= 2:
+                        record(goal, "대체 위치 회전 2회 한도")
+                        continue
                 try:
                     region = None
                     if bypass:
@@ -443,6 +453,10 @@ class Project:
                     wrist = zone == BOX and needs_wrist(goal,self.in_zone(BOX),scene.config)
                     area = replace(scene, solids=solids, released=Solid(goal,scene.plane),
                                    roof=goal if wrist else None)
+                    if attempts >= 32:
+                        if not extra_sites:
+                            print('적재함 직선 경로 실패 | 다른 위치 추가 탐색', flush=True)
+                        extra_sites.append(site)
                     attempts += 1
                     route = build_route(planner,zone,area,plane,payload,others,sorter.start,sorter.front,
                                         display,legs,extra,move,bypass=bypass,buffer_region=region,
@@ -465,6 +479,8 @@ class Project:
                     record(goal, str(exc))
                     if sorter.motion.stop.is_set() or str(exc) in ("중단 요청","Stopped by operator"):
                         raise
+                    if zone == BOX and attempts <= 32 and isinstance(exc, PartialPathError):
+                        partial_sites.append(site)
                     error = str(exc)
             if bypass:
                 raise BufferSurveyNeeded(error)
@@ -598,9 +614,9 @@ class Project:
     def prepare(self, sorter, number, planner, send, plane, payload, others, display, legs, extra, width):
         from sort_transfer import Area, survey, approve, BufferSurveyNeeded
         item = self.items[number]
-        require(bool(extra)==(priority(item)==0), '검사 경로와 라벨 불일치')
+        require(bool(extra)==(item['code']=='unknown'), '검사 경로와 라벨 불일치')
         branches = (remaining_branches(self.data.get('target'), self.rows, self.items.values())
-                    if extra else [item['code'][0]])
+                    if extra else ['?' if item['code']=='conflict' else item['code'][0]])
         require(bool(branches), '남은 공급 라벨 없음 | 적재 기록 확인 필요')
         if extra:
             print(f"바닥 검사 전 계획 분기 | {', '.join(branches)}", flush=True)
@@ -622,7 +638,7 @@ class Project:
             box = self.box_scene(sorter)
             if wrist is not None:
                 return merge_floor(box, wrist)
-            if (inspected or branches == ['F'] or not len(box.obstacles)
+            if (inspected or branches in (['F'], ['?']) or not len(box.obstacles)
                     or not np.any(abs(height(box.obstacles, box.plane)) < 1e-6)):
                 return box
             cargo, envelope, _, _ = carried(item, legs[1][1], payload)
@@ -675,7 +691,7 @@ class Project:
                 verify(extra, legs[1][1], plane, payload, scene_points)
             search = RouteSearch(sorter.motion.stop)
             for kind in branches:
-                if kind=='F':
+                if kind in ('F','?'):
                     targets = [BUFFER]
                 elif kind=='N':
                     targets = [BOX]
@@ -689,7 +705,7 @@ class Project:
                             plan = routes[BUFFER]
                         else:
                             with search.measure(kind, zone):
-                                plan = self.plan(dict(item,code=kind),planner,zone,scene,plane,payload,
+                                plan = self.plan(item if kind=='?' else dict(item,code=kind),planner,zone,scene,plane,payload,
                                                  surrounding,sorter,display,legs,extra,search=search)
                         routes[kind] = plan
                         if zone==BUFFER:

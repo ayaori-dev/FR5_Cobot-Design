@@ -128,7 +128,35 @@ class ConsoleTest(unittest.TestCase):
                 self.assertIsNone(w.task)
                 self.assertFalse(w.project)
 
-    def test_resupply_countdown_starts_scan(self):
+    def test_resupply_failure_or_cancel_prevents_scan(self):
+        for cancel in (True, False):
+            w = self.window()
+            w.project = True
+            w.required = 3
+            w.resume_at = ui.time.monotonic()
+            w.countdown()
+            self.assertEqual(w.task, 'resupply')
+            if cancel:
+                w.cancel()
+            w.finished(0 if cancel else 1)
+            self.assertIsNone(w.task)
+            self.assertFalse(w.project)
+
+    def test_resupply_waits_for_two_consecutive_matches(self):
+        from unittest.mock import MagicMock
+        import ui_worker
+        sc, segmentation = MagicMock(), MagicMock()
+        sc.DEPTH_FRAMES = 15
+        camera = sc.Camera.return_value
+        camera.read.return_value = (None, 1)
+        counts = [0, 1, 2, 3, 4, 3, 2, 3, 3]
+        segmentation.segment.side_effect = [(None, range(n)) for n in counts]
+        with patch.dict(sys.modules, scanning=sc, segmentation=segmentation):
+            ui_worker.check_supply(3, ui_worker.Control(), resupply=True)
+        self.assertEqual(camera.read.call_count, 15 * len(counts))
+        sc.rclpy.try_shutdown.assert_called_once()
+
+    def test_resupply_countdown_checks_remaining_before_scan(self):
         w = self.window()
         w.project = True
         w.required = 1
@@ -136,6 +164,9 @@ class ConsoleTest(unittest.TestCase):
         w.supply_timer.start(200)
         w.countdown()
         self.assertFalse(w.supply_timer.isActive())
+        self.assertEqual(w.task, 'resupply')
+        self.assertEqual(self.proc.return_value.start.call_args.args[1][-1], '1')
+        w.finished(0)
         self.assertEqual(w.task, 'scan')
         self.assertIn('1', self.proc.return_value.start.call_args.args[1])
         self.assertFalse(w.launch.isEnabled())

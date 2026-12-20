@@ -147,6 +147,45 @@ class ScanFeedbackTest(unittest.TestCase):
         point.time_from_start.nanosec = 0
         self.tr.joint_trajectory.points = [point]
 
+    def setup_joint_discovery(self):
+        self.motion.last_state = None
+        self.motion.node = Mock()
+        self.motion.node.get_clock.return_value.now.return_value.nanoseconds = 1000000000
+        self.motion.node.count_publishers.return_value = 0
+        self.motion.feedback = Mock()
+        self.motion.feedback.at_rest.return_value = np.eye(4), np.zeros(6)
+
+    def test_late_publisher_then_complete_sample_sends_once(self):
+        self.setup_joint_discovery()
+        def discover(delay):
+            if self.motion.node.count_publishers.return_value == 0:
+                self.motion.node.count_publishers.return_value = 1
+            else:
+                msg = Mock(position=[0.]*6, header=Mock(stamp=Mock(sec=1,nanosec=0)))
+                msg.name = scanning.JOINTS
+                self.motion.on_state(msg)
+        self.motion.stop.wait.side_effect = discover
+        with patch('handeye_motion.ExecuteTrajectory.Goal'):
+            scanning.execute_once(self.motion, self.tr)
+        self.assertEqual(self.motion.stop.wait.call_count, 2)
+        self.motion.execute.send_goal_async.assert_called_once()
+
+    def test_missing_publisher_times_out_without_dispatch(self):
+        self.setup_joint_discovery()
+        with patch('scanning.time.monotonic', side_effect=[0.,0.,0.,8.1]), self.assertRaisesRegex(
+                scanning.FeedbackTimeout, 'No /joint_states publisher'):
+            scanning.execute_once(self.motion, self.tr)
+        self.motion.execute.send_goal_async.assert_not_called()
+
+    def test_late_joint_mismatch_or_stale_data_blocks_dispatch(self):
+        for stamp, joints, reason in [(1., np.ones(6), 'mismatch'), (0., np.zeros(6), 'Stale')]:
+            self.setup_joint_discovery()
+            self.motion.stop.wait.side_effect = lambda delay: setattr(
+                self.motion, 'last_state', (stamp, joints))
+            with self.assertRaisesRegex(ValueError, reason):
+                scanning.execute_once(self.motion, self.tr)
+            self.motion.execute.send_goal_async.assert_not_called()
+
     def test_slow_rpc_discards_interval_without_reconnecting(self):
         from wrist_handeye import FlangeFeedback
         clock = Mock()
@@ -555,7 +594,7 @@ class RightViewRegistrationTest(unittest.TestCase):
     def test_joint_startup_wait_does_not_retry_mismatch(self):
         motion = Mock()
         motion.stop.is_set.return_value = False
-        read = Mock(side_effect=[ValueError('Waiting for /joint_states containing j1 through j6'),42])
+        read = Mock(side_effect=[scanning.JointStatePending('Waiting for /joint_states containing j1 through j6'),42])
         self.assertEqual(scanning.retry_read(motion,read,1),42)
         with self.assertRaisesRegex(ValueError,'mismatch'):
             scanning.retry_read(motion,Mock(side_effect=ValueError('j1 mismatch')),1)

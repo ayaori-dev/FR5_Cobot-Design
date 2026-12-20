@@ -23,7 +23,7 @@ from camera import Camera, WorktableScanCamera, ROOT, DEPTH_FRAMES, median_depth
 import workspace
 
 sys.path.insert(0, str(ROOT / "calibration/eye_in_hand"))
-from handeye_motion import JOINTS, Replay, plan_request
+from handeye_motion import JOINTS, JointStatePending, Replay, plan_request
 from wrist_handeye import FlangeFeedback
 
 HERE = Path(__file__).resolve().parent
@@ -81,7 +81,7 @@ def retry_read(motion, read, timeout, *, guard=None, settling=False):
         try:
             value = read()
         except ValueError as exc:
-            waiting = str(exc) == "Waiting for /joint_states containing j1 through j6"
+            waiting = isinstance(exc, JointStatePending)
             moving = settling and str(exc) == "Flange moving: wait until stationary"
             if not moving and not waiting and not feedback_gap(exc):
                 raise

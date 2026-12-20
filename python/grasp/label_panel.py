@@ -177,12 +177,15 @@ class LabelPanel(QWidget):
             cameras = {h['view'] == 'worktable' for h in hits}
             name, color = caption(row['code'])
             camera_text = ('작업대 ✓' if True in cameras else '작업대 —') + ('    손목 ✓' if False in cameras else '    손목 —')
-            if row['code'] == 'N0':
+            if row.get('assumed_normal'):
+                camera_text = f"바닥면 검사 {row['bottom_frames']}장 · 미확인 → 일반"
+            elif row['code'] == 'N0':
                 camera_text = f"바닥면 검사 {row.get('bottom_frames', 0)}장 · 라벨 미검출"
             item = QListWidgetItem(f"물체 {row['id']}   {name}\n{camera_text}")
             item.setForeground(QColor(color))
-            if hits and row['code'] != 'conflict':
-                icon = thumbnail(max(hits, key=lambda h: h['similarity']))
+            winning = [h for h in hits if h['code'] == row['code']]
+            if winning:
+                icon = thumbnail(max(winning, key=lambda h: h['similarity']))
                 self.icons[row['id']] = icon
                 item.setIcon(QIcon(icon))
             self.listing.addItem(item)
@@ -210,7 +213,7 @@ class LabelPanel(QWidget):
         self.views.blockSignals(True)
         self.views.clear()
         self.fixed = None
-        for hit in sorted(row['hits'], key=lambda h: -h['similarity']):
+        for hit in sorted(row['hits'], key=lambda h: (h['code'] != row['code'], -h['similarity'])):
             if hit['view'] == 'worktable':
                 self.fixed = self.fixed or hit
             else:
